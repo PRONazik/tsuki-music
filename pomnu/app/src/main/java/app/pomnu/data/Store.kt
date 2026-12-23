@@ -53,6 +53,12 @@ class Store private constructor(context: Context) {
     fun grade(cardId: String, remembered: Boolean) =
         update { Scheduler.grade(deck, it, cardId, remembered, today()) }
 
+    fun undo() = update { Scheduler.undo(it, today()) }
+
+    fun toggleFavorite(cardId: String) = update {
+        it.copy(favorites = if (cardId in it.favorites) it.favorites - cardId else it.favorites + cardId)
+    }
+
     fun queue(): Scheduler.Queue = Scheduler.queue(deck, state.value.data, today())
 
     companion object {

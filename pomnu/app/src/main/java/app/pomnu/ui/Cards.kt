@@ -46,12 +46,7 @@ import app.pomnu.data.AppState
 import app.pomnu.data.Card as PomnuCard
 import app.pomnu.data.Scheduler
 import app.pomnu.data.Store
-import app.pomnu.widget.refreshWidgets
-import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.launch
 import java.util.UUID
-
-private val scope = MainScope()
 
 @Composable
 fun CardsScreen(
@@ -62,9 +57,10 @@ fun CardsScreen(
     onEdit: (String) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     val books = Scheduler.books(store.deck, state.data)
     val cards = Scheduler.cards(store.deck, state.data).filter {
-        (book == null || it.book == book) &&
+        (book == null || it.book == book) && (!onlyFavorites || it.id in state.data.favorites) &&
             (query.isBlank() || listOf(it.question, it.answer, it.topic).any { s -> s.contains(query.trim(), true) })
     }
 
@@ -81,6 +77,7 @@ fun CardsScreen(
                 contentPadding = PaddingValues(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                item { FilterChip(onlyFavorites, { onlyFavorites = !onlyFavorites }, { Text("★") }) }
                 item { FilterChip(book == null, { onBook(null) }, { Text("Все") }) }
                 // Выбранную книгу ставим первой, чтобы её было видно.
                 items(books.sortedByDescending { it.title == book }, key = { it.title }) {
@@ -95,13 +92,16 @@ fun CardsScreen(
                 item { Text("Карточек: ${cards.size}", color = Palette.muted) }
                 items(cards, key = { it.id }) { card ->
                     Card(Modifier.fillMaxWidth().clickable { onEdit(card.id) }) {
-                        Column(Modifier.padding(14.dp)) {
-                            Text(card.question, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${card.book} · ${card.topic}" + if (card.disputed != null) " · ⚠ спорно" else "",
-                                color = Palette.muted,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
+                        Row(Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                                Text(card.question, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${card.book} · ${card.topic}" + if (card.disputed != null) " · ⚠ спорно" else "",
+                                    color = Palette.muted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            FavoriteStar(store, state, card.id)
                         }
                     }
                 }
@@ -115,11 +115,18 @@ fun CardsScreen(
 }
 
 @Composable
-fun EditorScreen(store: Store, state: AppState, id: String, defaultBook: String?, onDone: () -> Unit) {
+fun EditorScreen(
+    store: Store,
+    state: AppState,
+    id: String,
+    defaultBook: String?,
+    draft: String,
+    onDone: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val original = Scheduler.cards(store.deck, state.data).firstOrNull { it.id == id }
     var question by rememberSaveable(id) { mutableStateOf(original?.question ?: "") }
-    var answer by rememberSaveable(id) { mutableStateOf(original?.answer ?: "") }
+    var answer by rememberSaveable(id, draft) { mutableStateOf(original?.answer ?: draft) }
     var book by rememberSaveable(id) { mutableStateOf(original?.book ?: defaultBook ?: "") }
     var topic by rememberSaveable(id) { mutableStateOf(original?.topic ?: "") }
     var disputed by rememberSaveable(id) { mutableStateOf(original?.disputed ?: "") }
@@ -128,7 +135,7 @@ fun EditorScreen(store: Store, state: AppState, id: String, defaultBook: String?
     val builtin = store.deck.cards.any { it.id == id }
 
     fun done() {
-        scope.launch { refreshWidgets(context) }
+        updateWidgets(context)
         onDone()
     }
 
@@ -140,6 +147,7 @@ fun EditorScreen(store: Store, state: AppState, id: String, defaultBook: String?
             book = book.trim(),
             topic = topic.trim(),
             disputed = disputed.trim().ifEmpty { null },
+            situation = original?.situation,
         )
         store.update { data ->
             when {

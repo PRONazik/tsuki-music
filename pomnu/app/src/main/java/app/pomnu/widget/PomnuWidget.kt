@@ -44,7 +44,10 @@ import app.pomnu.data.Scheduler
 import app.pomnu.data.Store
 import app.pomnu.ui.Palette
 
-suspend fun refreshWidgets(context: Context) = PomnuWidget().updateAll(context)
+suspend fun refreshWidgets(context: Context) {
+    PomnuWidget().updateAll(context)
+    IdeaWidget().updateAll(context)
+}
 
 class PomnuWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -66,13 +69,21 @@ class PomnuWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 }
 
-private val cardIdKey = ActionParameters.Key<String>("card")
+internal val cardIdKey = ActionParameters.Key<String>("card")
 private val rememberedKey = ActionParameters.Key<Boolean>("remembered")
 
 class RevealAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val id = parameters[cardIdKey] ?: return
         Store.get(context).update { it.copy(widgetRevealed = id) }
+        refreshWidgets(context)
+    }
+}
+
+class FavoriteAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val id = parameters[cardIdKey] ?: return
+        Store.get(context).toggleFavorite(id)
         refreshWidgets(context)
     }
 }
@@ -86,7 +97,7 @@ class GradeAction : ActionCallback {
     }
 }
 
-private fun style(color: Color, size: Int, weight: FontWeight = FontWeight.Normal, align: TextAlign = TextAlign.Start) =
+internal fun style(color: Color, size: Int, weight: FontWeight = FontWeight.Normal, align: TextAlign = TextAlign.Start) =
     TextStyle(color = ColorProvider(color), fontSize = size.sp, fontWeight = weight, textAlign = align)
 
 @Composable
@@ -110,6 +121,13 @@ fun WidgetContent(deck: Deck, state: AppState) {
         Row(GlanceModifier.fillMaxWidth().clickable(actionStartActivity<MainActivity>())) {
             Text(card.book, maxLines = 1, style = style(Palette.accent, 12, FontWeight.Medium), modifier = GlanceModifier.defaultWeight())
             Text("${queue.size}", style = style(Palette.muted, 12))
+            Spacer(GlanceModifier.width(10.dp))
+            Text(
+                if (card.id in state.data.favorites) "★" else "☆",
+                style = style(Palette.accent, 18),
+                modifier = GlanceModifier.padding(start = 4.dp, end = 4.dp)
+                    .clickable(actionRunCallback<FavoriteAction>(actionParametersOf(cardIdKey to card.id))),
+            )
         }
         Spacer(GlanceModifier.height(6.dp))
         LazyColumn(GlanceModifier.defaultWeight().fillMaxWidth()) {

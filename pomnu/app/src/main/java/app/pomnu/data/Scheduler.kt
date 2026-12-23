@@ -22,12 +22,15 @@ object Scheduler {
     fun isEnabled(book: Book, data: UserData): Boolean =
         data.bookEnabled[book.title] ?: (book.section != Section.NEW)
 
-    class Queue(val reviews: List<Card>, val fresh: List<Card>) {
-        val all: List<Card> get() = reviews + fresh
-        val size: Int get() = reviews.size + fresh.size
+    class Queue(val reviews: List<Card>, val fresh: List<Card>, val relearn: List<Card> = emptyList()) {
+        val all: List<Card> get() = reviews + fresh + relearn
+        val size: Int get() = reviews.size + fresh.size + relearn.size
     }
 
-    /** Сначала повторения (самые просроченные), затем новые — по очереди из каждой книги. */
+    private fun relearnToday(data: UserData, today: Long) =
+        if (data.relearnDay == today) data.relearn else emptyList()
+
+    /** Повторения (самые просроченные), новые по очереди из каждой книги, затем забытые сегодня. */
     fun queue(deck: Deck, data: UserData, today: Long): Queue {
         val enabled = books(deck, data).filter { isEnabled(it, data) }.map { it.title }
         val byBook = cards(deck, data).groupBy { it.book }
@@ -47,28 +50,104 @@ object Scheduler {
             .flatMap { i -> unseen.asSequence().mapNotNull { it.getOrNull(i) } }
             .take(room)
             .toList()
-        return Queue(reviews, fresh)
+        val byId = pool.associateBy { it.id }
+        return Queue(reviews, fresh, relearnToday(data, today).mapNotNull { byId[it] })
+    }
+
+    /** Интервал для избранного вдвое короче: 1, 2, 4, 15, 45 дней. */
+    fun interval(stage: Int, favorite: Boolean): Long {
+        val days = INTERVALS[stage.coerceIn(0, INTERVALS.lastIndex)]
+        return if (favorite) (days + 1) / 2 else days
     }
 
     /**
-     * «Помню»: 1 → 3 → 7 → 30 → 90 дней. «Не помню»: завтра, и лестница начинается сначала
-     * (завтрашний повтор — это её первая ступень).
+     * «Помню»: 1 → 3 → 7 → 30 → 90 дней. «Не помню»: ещё раз в конце занятия и завтра,
+     * лестница начинается сначала. Повтор в конце занятия расписание не меняет.
      * Карточка не из сегодняшней очереди (двойное нажатие, устаревший виджет) не меняется.
      */
     fun grade(deck: Deck, data: UserData, cardId: String, remembered: Boolean, today: Long): UserData {
-        if (queue(deck, data, today).all.none { it.id == cardId }) return data
+        val queue = queue(deck, data, today)
+        if (queue.all.none { it.id == cardId }) return data
+        val repeat = queue.relearn.any { it.id == cardId }
         val old = data.progress[cardId]
         val stage = old?.stage ?: 0
-        val next = if (remembered) {
-            Progress(
-                stage = (stage + 1).coerceAtMost(MAX_STAGE),
-                due = today + INTERVALS[stage.coerceIn(0, INTERVALS.lastIndex)],
-                introduced = old?.introduced ?: today,
-            )
-        } else {
-            Progress(stage = 1, due = today + 1, introduced = old?.introduced ?: today)
+        val favorite = data.favoritesMoreOften && cardId in data.favorites
+        val introduced = old?.introduced ?: today
+        val next = when {
+            repeat -> old
+            remembered -> Progress((stage + 1).coerceAtMost(MAX_STAGE), today + interval(stage, favorite), introduced)
+            else -> Progress(1, today + 1, introduced)
         }
-        return data.copy(progress = data.progress + (cardId to next), widgetRevealed = null)
+        val before = relearnToday(data, today)
+        val fails = data.fails[cardId] ?: 0
+        return data.copy(
+            progress = if (next == null) data.progress else data.progress + (cardId to next),
+            relearn = if (remembered) before - cardId else before - cardId + cardId,
+            relearnDay = today,
+            fails = if (!remembered && !repeat) data.fails + (cardId to fails + 1) else data.fails,
+            studyDays = data.studyDays + today,
+            undo = UndoStep(today, cardId, old, before, fails, today !in data.studyDays),
+            widgetRevealed = null,
+        )
+    }
+
+    fun canUndo(data: UserData, today: Long): Boolean = data.undo?.day == today
+
+    fun undo(data: UserData, today: Long): UserData {
+        val step = data.undo?.takeIf { it.day == today } ?: return data
+        return data.copy(
+            progress = step.progress?.let { data.progress + (step.cardId to it) } ?: (data.progress - step.cardId),
+            relearn = step.relearn,
+            relearnDay = today,
+            fails = if (step.fails == 0) data.fails - step.cardId else data.fails + (step.cardId to step.fails),
+            studyDays = if (step.firstOfDay) data.studyDays - today else data.studyDays,
+            undo = null,
+            widgetRevealed = null,
+        )
+    }
+
+    /** Дней подряд; сегодняшний день ещё не обрывает серию. */
+    fun streak(data: UserData, today: Long): Int {
+        var day = if (today in data.studyDays) today else today - 1
+        var count = 0
+        while (day in data.studyDays) {
+            count++
+            day--
+        }
+        return count
+    }
+
+    /** Идея на практику: одна на день из уже изученных, избранные в приоритете. */
+    fun practiceCard(deck: Deck, data: UserData, today: Long): Card? {
+        val studied = cards(deck, data).filter { (data.progress[it.id]?.introduced ?: today) < today }
+        val pool = studied.filter { it.id in data.favorites }.ifEmpty { studied }
+        return if (pool.isEmpty()) null else pool[Math.floorMod(today * 31, pool.size.toLong()).toInt()]
+    }
+
+    /** Что показывает маленький виджет: избранное, иначе начатое, иначе всё включённое. */
+    fun ideas(deck: Deck, data: UserData): List<Card> {
+        val cards = cards(deck, data)
+        return cards.filter { it.id in data.favorites }
+            .ifEmpty { cards.filter { it.id in data.progress } }
+            .ifEmpty {
+                val enabled = books(deck, data).filter { isEnabled(it, data) }.map { it.title }.toSet()
+                cards.filter { it.book in enabled }
+            }
+    }
+
+    /**
+     * Добавляет набор карточек, не трогая прогресс. Повторная загрузка того же набора обновляет
+     * тексты. Карточки, уже встроенные в приложение, пропускаются.
+     */
+    fun addPack(deck: Deck, data: UserData, pack: Deck): UserData {
+        val builtin = deck.cards.map { it.book to it.question }.toSet()
+        val incoming = pack.cards
+            .filter { (it.book to it.question) !in builtin }
+            .map { it.copy(id = "pack:${it.book}:${it.id}") }
+            .associateBy { it.id }
+        val kept = data.custom.map { incoming[it.id] ?: it }
+        val known = data.custom.map { it.id }.toSet()
+        return data.copy(custom = kept + incoming.values.filter { it.id !in known }, deleted = data.deleted - incoming.keys)
     }
 
     data class BookStats(val total: Int, val started: Int, val solid: Int, val fraction: Float)

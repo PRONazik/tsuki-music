@@ -1,3 +1,4 @@
 <resources>
     <string name="widget_description">Вопрос из книги: вспомните и отметьте</string>
+    <string name="idea_widget_description">Идея из избранного: нажмите, чтобы увидеть следующую</string>
 </resources>
