@@ -1,0 +1,54 @@
+package app.pomnu.data
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+val AppJson = Json {
+    ignoreUnknownKeys = true
+    prettyPrint = true
+    encodeDefaults = true
+}
+
+@Serializable
+private data class CardsFile(val books: List<BookEntry>)
+
+@Serializable
+private data class BookEntry(val title: String, val author: String, val section: String, val cards: List<CardEntry>)
+
+@Serializable
+private data class CardEntry(
+    val id: String,
+    val topic: String,
+    val question: String,
+    val answer: String,
+    val disputed: String? = null,
+)
+
+fun parseDeck(text: String): Deck {
+    val file = AppJson.decodeFromString<CardsFile>(text)
+    return Deck(
+        books = file.books.map { Book(it.title, it.author, if (it.section == "new") Section.NEW else Section.READ) },
+        cards = file.books.flatMap { b ->
+            b.cards.map { Card(it.id, it.question, it.answer, b.title, it.topic, it.disputed) }
+        },
+    )
+}
+
+/** Файл экспорта. Поля app и data обязательны, чтобы случайный JSON не стёр прогресс. */
+@Serializable
+private data class Backup(val app: String, val version: Int, val data: UserData)
+
+fun exportBackup(data: UserData): String = AppJson.encodeToString(Backup("pomnu", 1, data.copy(widgetRevealed = null)))
+
+/** Бросает исключение, если это не резервная копия «Помню». */
+fun importBackup(text: String): UserData {
+    val backup = AppJson.decodeFromString<Backup>(text)
+    require(backup.app == "pomnu" && backup.version == 1)
+    val data = backup.data
+    return data.copy(
+        newPerDay = data.newPerDay.coerceIn(0, 100),
+        reminderMinutes = data.reminderMinutes.coerceIn(0, 24 * 60 - 1),
+        widgetRevealed = null,
+    )
+}
