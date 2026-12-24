@@ -33,8 +33,8 @@ class LogicTest {
 
     @Test
     fun intervalsGrowAndResetOnForget() {
-        val id = first(UserData(), day).id
         var data = UserData(newPerDay = 1)
+        val id = first(data, day).id
         var today = day
         for (expected in listOf(1L, 3L, 7L, 30L, 90L, 90L)) {
             data = Scheduler.grade(deck, data, id, true, today)
@@ -57,6 +57,37 @@ class LogicTest {
         val tomorrow = Scheduler.queue(deck, data, day + 1)
         assertEquals(10, tomorrow.reviews.size)
         assertEquals(10, tomorrow.fresh.size)
+    }
+
+    /** Отвечаем по одной, как в приложении: очередь пересчитывается после каждого ответа. */
+    private fun study(start: UserData, today: Long): Pair<UserData, List<String>> {
+        var data = start
+        val books = mutableListOf<String>()
+        while (true) {
+            val card = Scheduler.queue(deck, data, today).all.firstOrNull() ?: return data to books
+            books += card.book
+            data = Scheduler.grade(deck, data, card.id, true, today)
+        }
+    }
+
+    @Test
+    fun booksAreMixedWhileStudying() {
+        val (data, firstDay) = study(UserData(), day)
+        assertEquals(10, firstDay.size)
+        // Семь включённых книг: уже среди первых семи ответов их большинство.
+        assertTrue(firstDay.take(7).toSet().size >= 5)
+        assertEquals(7, firstDay.toSet().size)
+        assertTrue(firstDay.zipWithNext().all { (a, b) -> a != b })
+        val (_, secondDay) = study(data, day + 1)
+        assertEquals(20, secondDay.size)
+        assertTrue(secondDay.zipWithNext().count { (a, b) -> a == b } <= 1)
+    }
+
+    @Test
+    fun oneBookHistoryIsBalancedByOtherBooks() {
+        val carnegie = deck.cards.filter { it.book == "Как завоёвывать друзей" }.take(10)
+        val data = UserData(progress = carnegie.associate { it.id to app.pomnu.data.Progress(1, day + 5, day - 1) })
+        assertTrue(Scheduler.queue(deck, data, day).fresh.none { it.book == carnegie[0].book })
     }
 
     @Test

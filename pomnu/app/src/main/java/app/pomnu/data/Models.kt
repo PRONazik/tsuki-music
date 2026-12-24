@@ -55,6 +55,8 @@ data class UserData(
     val secondReminderOn: Boolean = false,
     val secondReminderMinutes: Int = 22 * 60,
     val ideaIndex: Int = 0,
+    /** Книга последней отвеченной карточки, чтобы следующая была из другой. */
+    val lastBook: String? = null,
     // Настройки этого телефона, в экспорт не входят.
     val backupFolder: String? = null,
     val lastBackup: Long = 0,
@@ -69,4 +71,5 @@ data class UndoStep(
     val relearn: List<String>,
     val fails: Int,
     val firstOfDay: Boolean,
+    val lastBook: String? = null,
 )

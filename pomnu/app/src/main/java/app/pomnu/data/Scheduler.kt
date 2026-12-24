@@ -22,36 +22,50 @@ object Scheduler {
     fun isEnabled(book: Book, data: UserData): Boolean =
         data.bookEnabled[book.title] ?: (book.section != Section.NEW)
 
-    class Queue(val reviews: List<Card>, val fresh: List<Card>, val relearn: List<Card> = emptyList()) {
-        val all: List<Card> get() = reviews + fresh + relearn
-        val size: Int get() = reviews.size + fresh.size + relearn.size
+    /** [mixed] — повторения и новые вперемешку, в порядке показа. */
+    class Queue(
+        val reviews: List<Card>,
+        val fresh: List<Card>,
+        private val mixed: List<Card>,
+        val relearn: List<Card> = emptyList(),
+    ) {
+        val all: List<Card> get() = mixed + relearn
+        val size: Int get() = mixed.size + relearn.size
     }
+
+    /** Случайный, но неизменный в течение дня номер: порядок не скачет после каждого ответа. */
+    private fun shuffleKey(value: String, today: Long) =
+        kotlin.random.Random(value.hashCode() * 1_000_003L + today).nextLong()
 
     private fun relearnToday(data: UserData, today: Long) =
         if (data.relearnDay == today) data.relearn else emptyList()
 
-    /** Повторения (самые просроченные), новые по очереди из каждой книги, затем забытые сегодня. */
+    /** Повторения и новые из разных книг вперемешку, затем забытые сегодня. */
     fun queue(deck: Deck, data: UserData, today: Long): Queue {
         val enabled = books(deck, data).filter { isEnabled(it, data) }.map { it.title }
         val byBook = cards(deck, data).groupBy { it.book }
         val pool = enabled.flatMap { byBook[it].orEmpty() }
 
-        val reviews = pool
-            .mapNotNull { card -> data.progress[card.id]?.let { card to it } }
-            .filter { (_, p) -> p.due <= today }
-            .sortedBy { (_, p) -> p.due }
-            .map { it.first }
+        val reviews = pool.filter { card -> data.progress[card.id]?.let { it.due <= today } == true }
 
         val introducedToday = data.progress.values.count { it.introduced == today }
         val room = (data.newPerDay - introducedToday).coerceAtLeast(0)
-        val unseen = enabled.map { title -> byBook[title].orEmpty().filter { it.id !in data.progress } }
-        val rounds = unseen.maxOfOrNull { it.size } ?: 0
-        val fresh = (0 until rounds).asSequence()
-            .flatMap { i -> unseen.asSequence().mapNotNull { it.getOrNull(i) } }
+        // Новая берётся из книги, где начато меньше всего: так книги идут поровну.
+        val fresh = enabled
+            .flatMap { title ->
+                val (seen, unseen) = byBook[title].orEmpty().partition { it.id in data.progress }
+                unseen.mapIndexed { i, card -> card to seen.size + i }
+            }
+            .sortedWith(compareBy({ it.second }, { shuffleKey(it.first.book, today) }))
             .take(room)
-            .toList()
+            .map { it.first }
+
+        var mixed = (reviews + fresh).sortedBy { shuffleKey(it.id, today) }
+        // По возможности не показываем две карточки из одной книги подряд.
+        mixed.firstOrNull { it.book != data.lastBook }?.let { next -> mixed = listOf(next) + (mixed - next) }
+
         val byId = pool.associateBy { it.id }
-        return Queue(reviews, fresh, relearnToday(data, today).mapNotNull { byId[it] })
+        return Queue(reviews, fresh, mixed, relearnToday(data, today).mapNotNull { byId[it] })
     }
 
     /** Интервал для избранного вдвое короче: 1, 2, 4, 15, 45 дней. */
@@ -69,6 +83,7 @@ object Scheduler {
         val queue = queue(deck, data, today)
         if (queue.all.none { it.id == cardId }) return data
         val repeat = queue.relearn.any { it.id == cardId }
+        val book = queue.all.first { it.id == cardId }.book
         val old = data.progress[cardId]
         val stage = old?.stage ?: 0
         val favorite = data.favoritesMoreOften && cardId in data.favorites
@@ -86,7 +101,8 @@ object Scheduler {
             relearnDay = today,
             fails = if (!remembered && !repeat) data.fails + (cardId to fails + 1) else data.fails,
             studyDays = data.studyDays + today,
-            undo = UndoStep(today, cardId, old, before, fails, today !in data.studyDays),
+            undo = UndoStep(today, cardId, old, before, fails, today !in data.studyDays, data.lastBook),
+            lastBook = book,
             widgetRevealed = null,
         )
     }
@@ -102,6 +118,7 @@ object Scheduler {
             fails = if (step.fails == 0) data.fails - step.cardId else data.fails + (step.cardId to step.fails),
             studyDays = if (step.firstOfDay) data.studyDays - today else data.studyDays,
             undo = null,
+            lastBook = step.lastBook,
             widgetRevealed = null,
         )
     }
